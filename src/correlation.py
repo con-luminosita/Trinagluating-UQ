@@ -6,7 +6,7 @@ Spearman correlation matrices among Lexical Similarity / Semantic Entropy /
 EigenScore.
 
 High correlation => the signals are redundant (aggregating them gains little);
-low or negative correlation => they are complementary, so Mean/Fisher/LR
+low or negative correlation => they are complementary, so the Fisher-criterion
 aggregation has more to exploit. Spearman is the rank-based counterpart and is
 the more relevant one for AUROC.
 
