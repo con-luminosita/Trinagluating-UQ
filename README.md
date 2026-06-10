@@ -13,8 +13,7 @@ We evaluate on **CoQA** with **Llama-3.2-1B** and report results at
 ## Method
 
 For each question, draw `N` i.i.d. samples from the model and compute three
-uncertainty signals — **Lexical Similarity (LS)**, **Semantic Entropy (SE)**, and
-a **Hidden-State Variance** signal — from that shared set:
+uncertainty signals from that shared set:
 
 | Signal | Definition | Direction |
 |---|---|---|
@@ -23,20 +22,10 @@ a **Hidden-State Variance** signal — from that shared set:
 | **Hidden-State Variance** | mean log-eigenvalue of the regularized covariance (α=0.001) of layer-16 last-token hidden states of `prompt + sample` — an EigenScore-style variant measuring the spread of internal representations across the `N` samples | uncertainty (+) |
 
 Each signal is oriented so that higher means *more likely wrong*, z-standardized
-using fit-set statistics, and the three are combined into a single score by a
-weighted sum `ẑ = Σ_i w_i s_i`. Weights are fit on a held-out set using the
-correctness label as the latent class:
-
-- **Fisher criterion (default).** `w_i ∝ (μ1 − μ0)²/(σ0² + σ1²)` — the per-signal
-  Fisher discriminant ratio (between-class separation over within-class
-  variance). This rewards class *separation*, not just low noise, and is
-  invariant to each signal's scale.
-- **Inverse-variance (IPW).** `w_i ∝ 1/σ²_i` (pooled within-class variance).
-- **Mean.** Equal weights (ablation).
-
-Detection quality is reported as error-detection **AUROC** and the **Prediction
-Rejection Ratio (PRR)**. Redundancy among the signals is checked with a
-one-factor **AVE / CR** analysis and the Pearson/Spearman correlation matrix.
+on a held-out fit set, and combined into a single score `ẑ = Σ_i w_i s_i` with
+**Fisher-criterion** weights `w_i ∝ (μ1 − μ0)²/(σ0² + σ1²)` — the per-signal
+Fisher discriminant ratio (between-class separation over within-class variance),
+fit using the correctness label as the latent class.
 
 ## Repository layout
 
@@ -44,15 +33,14 @@ one-factor **AVE / CR** analysis and the Pearson/Spearman correlation matrix.
 src/
   prepare_coqa.py   # build data/coqa_val.jsonl from stanfordnlp/coqa (validation)
   inference.py      # batched shared-sampling: refs (labels) + 3 signals -> pred/
-  uncertainty.py    # LS / SE / EigenScore + HF generation & hidden-state helpers
-  estimate_std.py   # within-class variance (IPW) + Bhattacharyya cost + weights
+  uncertainty.py    # signal definitions + HF generation & hidden-state helpers
+  estimate_std.py   # Fisher-criterion cost + weight normalization
   auroc.py          # AUROC + PRR + Fisher-criterion aggregation
   correlation.py    # Pearson/Spearman correlation matrix of the 3 signals
   ave.py            # AVE / CR convergent-validity (1-factor FactorAnalysis)
 data/  coqa_val.jsonl      # prompts + gold answers (7,983 turns)
 refs/  preds_{T}.jsonl     # reference generation + correctness label
 pred/  preds_{N}.jsonl     # 3 signals from N shared samples
-backup_llama3b/            # archived earlier outputs
 ```
 
 ## Setup
@@ -62,30 +50,59 @@ uv venv && uv pip install -r requirements.txt
 export HF_TOKEN=...        # for gated Llama checkpoints
 ```
 
-## Pipeline
+## Generating the data
 
-Run from `src/` with the project venv. Pass `--limit N` for a quick subset.
+Run from `src/` with the project venv. This produces the `refs/` and `pred/`
+files the evaluation scripts read; the repository already ships them for
+`N ∈ {5, 10, 15}`, so this step is only needed to regenerate or change `N`.
 
 ```bash
-# 1. build the dataset (once)
-python prepare_coqa.py
-
-# 2. reference generation -> correctness labels (token-F1 >= 0.5, SQuAD-normalized)
-python inference.py --model meta-llama/Llama-3.2-1B --temperature 0.1 --n_sampling 1 --dataset coqa
-
-# 3. uncertainty signals from N shared samples, for each N in {5, 10, 15}
-python inference.py --model meta-llama/Llama-3.2-1B --temperature 0.7 --n_sampling 5  --dataset coqa
-python inference.py --model meta-llama/Llama-3.2-1B --temperature 0.7 --n_sampling 10 --dataset coqa
-python inference.py --model meta-llama/Llama-3.2-1B --temperature 0.7 --n_sampling 15 --dataset coqa
-
-# 4. evaluation (first 1000 rows = fit set, remainder = eval set)
-python auroc.py
-python correlation.py --start 1000
-python ave.py --start 1000
+python prepare_coqa.py                                                                    # build data/coqa_val.jsonl (once)
+python inference.py --model meta-llama/Llama-3.2-1B --temperature 0.1 --n_sampling 1  --dataset coqa   # refs -> correctness labels
+python inference.py --model meta-llama/Llama-3.2-1B --temperature 0.7 --n_sampling 5  --dataset coqa   # 3 signals, N=5
+python inference.py --model meta-llama/Llama-3.2-1B --temperature 0.7 --n_sampling 10 --dataset coqa   # N=10
+python inference.py --model meta-llama/Llama-3.2-1B --temperature 0.7 --n_sampling 15 --dataset coqa   # N=15
 ```
 
-`auroc.py`, `correlation.py`, and `ave.py` default to `pred/preds_{5,10,15}.jsonl`
-and `refs/preds_0.1.jsonl`; override with `--pred` / `--refs`.
+## Evaluation
+
+The three evaluation scripts are the main entry points. Each defaults to
+`pred/preds_{5,10,15}.jsonl` and `refs/preds_0.1.jsonl`, and reserves the first
+`--start` rows (default 1000) as the fit set, reporting on the rest. Run them
+from `src/`.
+
+### `auroc.py` — detection performance
+
+Reports error-detection **AUROC** and **PRR** for each signal and for the
+Fisher-criterion aggregation, at every sampling count, plus the fitted weights.
+
+```bash
+python auroc.py                                              # defaults (N = 5, 10, 15)
+python auroc.py --start 1000 --refs ../refs/preds_0.1.jsonl \
+    --pred 5:../pred/preds_5.jsonl 10:../pred/preds_10.jsonl # custom files; --pred is N:PATH
+```
+
+### `correlation.py` — redundancy between signals
+
+Prints the Pearson and Spearman correlation matrices among the three signals
+(oriented as uncertainty). High correlation ⇒ the signals are redundant and
+aggregation gains little; low/negative ⇒ they are complementary.
+
+```bash
+python correlation.py --start 1000                  # exclude the fit rows
+python correlation.py --pred ../pred/preds_15.jsonl # a single file
+```
+
+### `ave.py` — convergent validity
+
+Fits a one-factor model to the standardized signals and reports **AVE** and
+**CR** (with the standardized loadings), quantifying how strongly the three
+signals share one latent "uncertainty" construct.
+
+```bash
+python ave.py --start 1000
+python ave.py --pred ../pred/preds_15.jsonl
+```
 
 ## Results (Llama-3.2-1B, evaluation set)
 
@@ -108,14 +125,11 @@ metrics, at no additional sampling cost. The gain is moderate rather than large,
 consistent with the convergent-validity analysis (AVE ≈ 0.72, CR ≈ 0.88): the
 three signals strongly share one latent "uncertainty" construct.
 
-See [`EXPERIMENTAL_DETAILS.md`](EXPERIMENTAL_DETAILS.md) for the full setup
-(dataset construction, correctness labeling, generation hyperparameters, and
-metric definitions).
-
 ## Notes
 
-- `inference.py` writes with `w` (overwrite). Archive prior outputs before
-  re-running; earlier runs are kept in `backup_llama3b/`.
-- All generation in this pipeline uses HuggingFace Transformers.
+- `inference.py` writes with `w` (overwrite); archive prior outputs before
+  regenerating.
+- All generation uses HuggingFace Transformers.
+- In the on-disk `pred/` files the Hidden-State Variance signal is stored under
+  the key `EigenScore`.
 </content>
-</invoke>
