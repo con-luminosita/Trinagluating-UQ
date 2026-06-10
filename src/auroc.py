@@ -4,11 +4,11 @@ Reads per-example uncertainty values from pred jsonl files (each line:
 {"Lexical Similarity": ..., "Semantic Entropy": ..., "EigenScore": ...}) and
 correctness labels from a refs jsonl file (each line has a "correct" bool), then
 reports both AUROC and PRR (Prediction Rejection Ratio) per metric per sampling
-count, plus a Bhattacharyya-weighted aggregation of the three signals:
+count, plus a Fisher-criterion-weighted aggregation of the three signals:
 
-  * Bhatt  - per-signal cost q_i = (sigma0^2 + sigma1^2) / (mu1 - mu0)^2 (the
-             inverse of the Bhattacharyya mean-separation term) is estimated on
-             the held-out fit set (first `--start` rows), treating the
+  * Fisher - per-signal cost q_i = (sigma0^2 + sigma1^2) / (mu1 - mu0)^2 (the
+             inverse of the per-signal Fisher discriminant ratio) is estimated
+             on the held-out fit set (first `--start` rows), treating the
              correctness label as the latent class z; weights
              w_i ∝ (mu1-mu0)^2/(sigma0^2+sigma1^2) reward class separation, not
              just low noise. See estimate_std.py.
@@ -22,11 +22,11 @@ statistics so the disparate raw scales (LS ~[-1,1], SE ~[-13,1]) don't dominate.
 AUROC is computed with the rank-based Mann-Whitney formula (with tie handling),
 so no sklearn dependency is required.
 
-The first `--start` rows (default 1000) are reserved for fitting the Bhattacharyya
+The first `--start` rows (default 1000) are reserved for fitting the Fisher-criterion
 weights and standardization stats; AUROC is reported on the remaining held-out rows.
 
 Each row is one sampling count n: the three signals (single-method baselines) and
-their Bhattacharyya aggregation are all computed from the SAME n shared samples,
+their Fisher-criterion aggregation are all computed from the SAME n shared samples,
 so the aggregation costs no extra sampling over a single method.
 
 Usage:
@@ -38,7 +38,7 @@ import argparse
 import json
 import numpy as np
 
-from estimate_std import bhattacharyya_cost, compute_weights, aggregate
+from estimate_std import fisher_criterion, compute_weights, aggregate
 
 METRICS = ["Lexical Similarity", "Semantic Entropy", "EigenScore"]
 # Orientation as uncertainty (higher => more likely error).
@@ -169,11 +169,11 @@ def main():
             raise ValueError(f"row mismatch: {path} has {len(cols[METRICS[0]])} rows, refs has {len(y_full)}")
         return cols
 
-    columns = METRICS + ["Bhatt-agg"]
+    columns = METRICS + ["Fisher-agg"]
 
     # Build the eval-set score for every method at every sampling count once.
     results = {}   # n -> {column: eval-set score array}
-    weights = {}   # n -> Bhattacharyya weight dict
+    weights = {}   # n -> Fisher-criterion weight dict
     for n in sorted(preds):
         # All signals come from the SAME shared-sample file -> oriented as
         # uncertainty. Individual columns are the single-method baselines.
@@ -182,17 +182,17 @@ def main():
         # standardize for aggregate stability (comparable scales in the sum).
         z = standardize(oriented, fit)
 
-        # Bhattacharyya weighting: cost q_i = (σ0²+σ1²)/(μ1−μ0)² on the fit set;
-        # compute_weights inverts -> w_i ∝ (μ1−μ0)²/(σ0²+σ1²). (scale-invariant)
-        cost = bhattacharyya_cost({m: z[m][fit] for m in METRICS}, y_fit)
+        # Fisher-criterion weighting: cost q_i = (σ0²+σ1²)/(μ1−μ0)² on the fit
+        # set; compute_weights inverts -> w_i ∝ (μ1−μ0)²/(σ0²+σ1²). (scale-invariant)
+        cost = fisher_criterion({m: z[m][fit] for m in METRICS}, y_fit)
         weights[n] = compute_weights(cost)
 
         scores = {m: oriented[m] for m in METRICS}
-        scores["Bhatt-agg"] = aggregate(z, weights[n])
+        scores["Fisher-agg"] = aggregate(z, weights[n])
         results[n] = {c: scores[c][ev] for c in columns}
 
     print("Error detection: positive class = incorrect answer")
-    print("3 signals + their Bhattacharyya aggregation, all from the SAME n shared samples")
+    print("3 signals + their Fisher-criterion aggregation, all from the SAME n shared samples")
     print(f"fit on examples [:{args.start}]  |  eval on examples [{args.start}:]")
     print(f"n_fit = {len(y_fit)}  n_eval = {len(y)}  | "
           f"errors = {int(y.sum())}  correct = {int((~y).sum())}")
@@ -209,7 +209,7 @@ def main():
     report(auroc, "AUROC (higher = better)")
     report(prr, "PRR  (higher = better; 1 = oracle, 0 = random)")
 
-    print("\nBhattacharyya weights (fit set):")
+    print("\nFisher-criterion weights (fit set):")
     for n in sorted(preds):
         w_str = ", ".join(f"{m.split()[0]}={weights[n][m]:.3f}" for m in METRICS)
         print(f"{n:>8} |   {w_str}")

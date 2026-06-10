@@ -33,14 +33,15 @@ def estimate_sigma2(
     return sigma2
 
 
-def bhattacharyya_cost(
+def fisher_criterion(
         signals: Dict[str, np.ndarray],
         labels: np.ndarray,
         eps: float = EPS,
 ) -> Dict[str, float]:
     """
     Per-signal "cost" q_i = (σ0² + σ1²) / (μ1 − μ0)², the inverse of the
-    Bhattacharyya distance mean-separation term D_B ∝ (μ1 − μ0)² / (σ0² + σ1²).
+    per-signal Fisher discriminant ratio F_i ∝ (μ1 − μ0)² / (σ0² + σ1²)
+    (between-class separation over within-class variance).
 
     Feeding this into `compute_weights` (which inverts) yields a weight
     w_i ∝ (μ1 − μ0)² / (σ0² + σ1²): signals whose two classes are well separated
